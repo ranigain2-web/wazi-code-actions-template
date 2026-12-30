@@ -1,0 +1,90 @@
+name: Wazi Agent Task
+
+# The reusable core of this template: run an arbitrary autonomous agent task
+# (any prompt, any project) on a GitHub-hosted runner with the Wazi Code app
+# providing both the engine AND the self-healing egress. Multi-hour runs stay
+# alive through free-tier per-IP windows because the app rotates to a fresh
+# verified exit whenever the window is exhausted.
+
+on:
+  workflow_dispatch:
+    inputs:
+      task_file:
+        description: Path to the task file in the repo (e.g. tasks/example-task.md)
+        required: false
+        default: tasks/example-task.md
+        type: string
+      task:
+        description: Inline task text (overrides task_file)
+        required: false
+        default: ""
+        type: string
+      turns:
+        description: Sequential agent calls (one attached engine session each)
+        required: false
+        default: 6
+        type: number
+      model:
+        description: Engine model (free tier)
+        required: false
+        default: opencode/deepseek-v4.1-flash-free#high
+        type: string
+      budget_minutes:
+        description: Per-turn wall-clock budget
+        required: false
+        default: 25
+        type: number
+
+permissions:
+  contents: read
+
+jobs:
+  agent-task:
+    runs-on: ubuntu-latest
+    # turns x (budget + heal slack) must fit inside this timeout; each heal
+    # costs ~1 minute. 6 x 25m + slack ≈ 160m → 240 is a safe ceiling.
+    timeout-minutes: 240
+    concurrency:
+      group: wazi-agent-task
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Restore Wazi app cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/bin/opencode
+            ~/wazi
+          key: wazi-app-3.0.0-v1
+
+      - name: Install Wazi Code app (engine + egress runtime)
+        run: bash .github/scripts/install_wazi_cli.sh
+
+      - name: Start Wazi Code app (background service + egress gateway)
+        run: bash .github/scripts/start_wazi_app.sh
+
+      - name: Engine sanity (version + model catalog)
+        run: |
+          opencode --version
+          opencode models | head -30
+
+      - name: Run autonomous agent task
+        env:
+          TASK_PROMPT: ${{ github.event.inputs.task || '' }}
+          TASK_PROMPT_FILE: ${{ github.event.inputs.task_file || 'tasks/example-task.md' }}
+          TASK_TURNS: ${{ github.event.inputs.turns || '6' }}
+          TASK_MODEL: ${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#high' }}
+          TASK_BUDGET_MINUTES: ${{ github.event.inputs.budget_minutes || '25' }}
+          TASK_ARTIFACT_DIR: /tmp/wazi-task
+        run: bash .github/scripts/run_agent_task.sh
+
+      - name: Upload task logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wazi-agent-task-${{ github.run_id }}
+          retention-days: 7
+          path: /tmp/wazi-task/
+          if-no-files-found: ignore

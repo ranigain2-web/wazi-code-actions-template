@@ -1,0 +1,68 @@
+name: Wazi Quota Smoke
+
+# Diagnostic: prove the app-in-a-runner quota self-heal works BEFORE you trust
+# it with real work. Hammers N attached calls; whenever the free-tier per-IP
+# window trips, the app rotates to a fresh exit, the app is bounced, and the
+# SAME call is retried. PASS = every call eventually answered.
+
+on:
+  workflow_dispatch:
+    inputs:
+      calls:
+        description: Baseline hammer call count (fresh runner IP quota)
+        required: false
+        default: 25
+        type: number
+      model:
+        description: Free model to hammer
+        required: false
+        default: opencode/deepseek-v4.1-flash-free#high
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  quota-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    concurrency:
+      group: wazi-quota-smoke
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Restore Wazi app cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/bin/opencode
+            ~/wazi
+          key: wazi-app-3.0.0-v1
+
+      - name: Install Wazi Code app (engine + egress runtime)
+        run: bash .github/scripts/install_wazi_cli.sh
+
+      - name: Start Wazi Code app (background service + egress gateway)
+        run: bash .github/scripts/start_wazi_app.sh
+
+      - name: Engine sanity (version + model catalog)
+        run: |
+          opencode --version
+          opencode models | grep -E 'deepseek-v4.1-flash-free|muse-ember'
+
+      - name: Quota hammer end-to-end (attached runs + app self-heal on limits)
+        env:
+          WAZI_SMOKE_CALLS: ${{ github.event.inputs.calls || '25' }}
+          WAZI_SMOKE_MODEL: ${{ github.event.inputs.model || 'opencode/deepseek-v4.1-flash-free#high' }}
+        run: bash .github/scripts/wazi_quota_smoke.sh
+
+      - name: Upload smoke logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wazi-quota-smoke-${{ github.run_id }}
+          retention-days: 7
+          path: /tmp/wazi-smoke/
+          if-no-files-found: ignore
